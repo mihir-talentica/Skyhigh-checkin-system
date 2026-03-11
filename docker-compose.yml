@@ -1,0 +1,48 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: skyhigh-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: skyhigh
+      POSTGRES_PASSWORD: skyhigh123
+      POSTGRES_DB: skyhigh_checkin
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./src/scripts/create-tables.sql:/docker-entrypoint-initdb.d/01-create-tables.sql
+      - ./src/scripts/seed-data.sql:/docker-entrypoint-initdb.d/02-seed-data.sql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U skyhigh -d skyhigh_checkin']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: skyhigh-app
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: skyhigh
+      DB_PASSWORD: skyhigh123
+      DB_DATABASE: skyhigh_checkin
+      SEAT_HOLD_DURATION_SECONDS: 120
+      MAX_BAGGAGE_WEIGHT_KG: 25
+      SEAT_CLEANUP_INTERVAL_MS: 10000
+    ports:
+      - '3000:3000'
+    volumes:
+      - ./logs:/app/logs
+
+volumes:
+  postgres_data:

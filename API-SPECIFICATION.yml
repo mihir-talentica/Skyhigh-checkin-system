@@ -1,0 +1,764 @@
+openapi: 3.0.0
+info:
+  title: SkyHigh Core API
+  description: Digital Check-In System API for SkyHigh Airlines
+  version: 1.0.0
+  contact:
+    name: SkyHigh Development Team
+    email: dev@skyhigh.com
+
+servers:
+  - url: http://localhost:3000
+    description: Development server
+  - url: https://api.skyhigh.com
+    description: Production server
+
+tags:
+  - name: flights
+    description: Flight management operations
+  - name: seats
+    description: Seat lifecycle and availability management
+  - name: check-in
+    description: Passenger check-in process
+  - name: health
+    description: System health and monitoring
+
+paths:
+  # ==================== FLIGHTS ====================
+  /flights:
+    post:
+      tags:
+        - flights
+      summary: Create a new flight with seat inventory
+      description: Creates a flight and auto-generates seats based on totalSeats parameter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateFlightDto'
+            example:
+              flightNumber: "SK101"
+              departureDate: "2026-02-15"
+              origin: "New York (JFK)"
+              destination: "Los Angeles (LAX)"
+              departureTime: "2026-02-15T10:00:00Z"
+              checkInOpensAt: "2026-02-14T10:00:00Z"
+              checkInClosesAt: "2026-02-15T09:00:00Z"
+              totalSeats: 150
+      responses:
+        '201':
+          description: Flight created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Flight'
+        '400':
+          description: Bad request - invalid input
+        '409':
+          description: Flight already exists for this date
+
+    get:
+      tags:
+        - flights
+      summary: Get all flights
+      description: Returns a list of all flights ordered by departure date
+      responses:
+        '200':
+          description: List of flights
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Flight'
+
+  /flights/{id}:
+    get:
+      tags:
+        - flights
+      summary: Get flight by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Flight details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Flight'
+        '404':
+          description: Flight not found
+
+  # ==================== SEATS ====================
+  /seats/flight/{flightId}/available:
+    get:
+      tags:
+        - seats
+      summary: Get available seats for a flight
+      description: Returns only seats with AVAILABLE status (optimized for performance)
+      parameters:
+        - name: flightId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of available seats
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SeatSummary'
+        '404':
+          description: Flight not found
+
+  /seats/flight/{flightId}/map:
+    get:
+      tags:
+        - seats
+      summary: Get complete seat map for a flight
+      description: Returns all seats with their current status
+      parameters:
+        - name: flightId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Complete seat map
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SeatMap'
+
+  /seats/{seatId}/hold:
+    post:
+      tags:
+        - seats
+      summary: Hold a seat for 2 minutes
+      description: |
+        Reserves a seat exclusively for a passenger for 120 seconds.
+        Uses SERIALIZABLE isolation and pessimistic locking to prevent conflicts.
+      parameters:
+        - name: seatId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HoldSeatDto'
+            example:
+              passengerId: "550e8400-e29b-41d4-a716-446655440000"
+      responses:
+        '200':
+          description: Seat held successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Seat'
+        '404':
+          description: Seat not found
+        '409':
+          description: Seat is not available (already held or confirmed)
+          content:
+            application/json:
+              example:
+                statusCode: 409
+                message: "Seat 1A is not available. Current status: HELD"
+
+  /seats/{seatId}/confirm:
+    post:
+      tags:
+        - seats
+      summary: Confirm seat assignment (permanent)
+      description: |
+        Permanently assigns a seat to a passenger. Can only confirm seats that are HELD by this passenger.
+        Once confirmed, the seat state cannot be changed.
+      parameters:
+        - name: seatId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmSeatDto'
+      responses:
+        '200':
+          description: Seat confirmed successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Seat'
+        '400':
+          description: Invalid seat state or passenger mismatch
+        '404':
+          description: Seat not found
+
+  /seats/{seatId}/release:
+    delete:
+      tags:
+        - seats
+      summary: Release a held seat
+      description: Manually releases a seat hold before expiration
+      parameters:
+        - name: seatId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                passengerId:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: Seat released successfully
+        '400':
+          description: Cannot release seat (wrong passenger or not held)
+        '404':
+          description: Seat not found
+
+  # ==================== CHECK-IN ====================
+  /check-in/start:
+    post:
+      tags:
+        - check-in
+      summary: Start check-in process
+      description: Initiates check-in for a passenger on a specific flight
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartCheckInDto'
+            example:
+              passengerId: "550e8400-e29b-41d4-a716-446655440000"
+              passengerName: "John Doe"
+              passengerEmail: "john.doe@example.com"
+              flightId: "660e8400-e29b-41d4-a716-446655440000"
+      responses:
+        '201':
+          description: Check-in started successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckIn'
+        '409':
+          description: Check-in already exists for this passenger and flight
+
+  /check-in/{checkInId}/seat/{seatId}:
+    patch:
+      tags:
+        - check-in
+      summary: Add seat selection to check-in
+      description: Holds a seat and associates it with the check-in
+      parameters:
+        - name: checkInId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: seatId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Seat added successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckIn'
+        '404':
+          description: Check-in not found
+        '409':
+          description: Seat not available
+
+  /check-in/{checkInId}/baggage:
+    post:
+      tags:
+        - check-in
+      summary: Add baggage to check-in
+      description: |
+        Adds baggage information. If weight exceeds 25kg, creates a payment requirement
+        and pauses check-in (status: WAITING_FOR_PAYMENT)
+      parameters:
+        - name: checkInId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddBaggageDto'
+            example:
+              weight: 30
+      responses:
+        '200':
+          description: Baggage added successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckIn'
+              example:
+                id: "check-in-id"
+                status: "WAITING_FOR_PAYMENT"
+                baggages:
+                  - weight: 30
+                    requiresPayment: true
+                    paymentAmount: 75
+        '400':
+          description: Check-in not valid for baggage addition
+
+  /check-in/{checkInId}/payment:
+    post:
+      tags:
+        - check-in
+      summary: Complete baggage payment
+      description: Processes payment for excess baggage and resumes check-in
+      parameters:
+        - name: checkInId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompletePaymentDto'
+            example:
+              transactionId: "TXN123456789"
+      responses:
+        '200':
+          description: Payment completed successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckIn'
+        '400':
+          description: Check-in not waiting for payment
+
+  /check-in/{checkInId}/complete:
+    post:
+      tags:
+        - check-in
+      summary: Complete check-in process
+      description: |
+        Finalizes check-in by confirming seat assignment permanently.
+        Requires: seat selected, no pending payments.
+      parameters:
+        - name: checkInId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Check-in completed successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckIn'
+        '400':
+          description: Cannot complete check-in (missing seat or pending payment)
+
+  /check-in/{checkInId}:
+    get:
+      tags:
+        - check-in
+      summary: Get check-in details
+      parameters:
+        - name: checkInId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Check-in details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckIn'
+        '404':
+          description: Check-in not found
+
+  /check-in/passenger/{passengerId}/flight/{flightId}:
+    get:
+      tags:
+        - check-in
+      summary: Get check-in by passenger and flight
+      parameters:
+        - name: passengerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: flightId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Check-in details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckIn'
+        '404':
+          description: Check-in not found
+
+# ==================== COMPONENTS ====================
+components:
+  schemas:
+    CreateFlightDto:
+      type: object
+      required:
+        - flightNumber
+        - departureDate
+        - origin
+        - destination
+        - departureTime
+        - checkInOpensAt
+        - checkInClosesAt
+      properties:
+        flightNumber:
+          type: string
+          example: "SK101"
+        departureDate:
+          type: string
+          format: date
+          example: "2026-02-15"
+        origin:
+          type: string
+          example: "New York (JFK)"
+        destination:
+          type: string
+          example: "Los Angeles (LAX)"
+        departureTime:
+          type: string
+          format: date-time
+          example: "2026-02-15T10:00:00Z"
+        checkInOpensAt:
+          type: string
+          format: date-time
+          example: "2026-02-14T10:00:00Z"
+        checkInClosesAt:
+          type: string
+          format: date-time
+          example: "2026-02-15T09:00:00Z"
+        totalSeats:
+          type: integer
+          minimum: 1
+          example: 150
+
+    Flight:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        flightNumber:
+          type: string
+        departureDate:
+          type: string
+          format: date
+        origin:
+          type: string
+        destination:
+          type: string
+        departureTime:
+          type: string
+          format: date-time
+        checkInOpensAt:
+          type: string
+          format: date-time
+        checkInClosesAt:
+          type: string
+          format: date-time
+        totalSeats:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    SeatSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        seatNumber:
+          type: string
+          example: "1A"
+        row:
+          type: string
+          example: "1"
+        column:
+          type: string
+          example: "A"
+        class:
+          type: string
+          enum: [BUSINESS, ECONOMY]
+        status:
+          type: string
+          enum: [AVAILABLE]
+
+    SeatMap:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        seatNumber:
+          type: string
+        row:
+          type: string
+        column:
+          type: string
+        class:
+          type: string
+          enum: [BUSINESS, ECONOMY]
+        status:
+          type: string
+          enum: [AVAILABLE, HELD, CONFIRMED]
+        heldUntil:
+          type: string
+          format: date-time
+          nullable: true
+
+    Seat:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        flightId:
+          type: string
+          format: uuid
+        seatNumber:
+          type: string
+        row:
+          type: string
+        column:
+          type: string
+        class:
+          type: string
+        status:
+          type: string
+          enum: [AVAILABLE, HELD, CONFIRMED]
+        heldByPassengerId:
+          type: string
+          format: uuid
+          nullable: true
+        heldUntil:
+          type: string
+          format: date-time
+          nullable: true
+        confirmedByPassengerId:
+          type: string
+          format: uuid
+          nullable: true
+        confirmedAt:
+          type: string
+          format: date-time
+          nullable: true
+        version:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    HoldSeatDto:
+      type: object
+      required:
+        - passengerId
+      properties:
+        passengerId:
+          type: string
+          format: uuid
+
+    ConfirmSeatDto:
+      type: object
+      required:
+        - passengerId
+      properties:
+        passengerId:
+          type: string
+          format: uuid
+
+    StartCheckInDto:
+      type: object
+      required:
+        - passengerId
+        - passengerName
+        - passengerEmail
+        - flightId
+      properties:
+        passengerId:
+          type: string
+          format: uuid
+        passengerName:
+          type: string
+        passengerEmail:
+          type: string
+          format: email
+        flightId:
+          type: string
+          format: uuid
+
+    AddBaggageDto:
+      type: object
+      required:
+        - weight
+      properties:
+        weight:
+          type: number
+          format: double
+          minimum: 0
+          example: 20.5
+
+    CompletePaymentDto:
+      type: object
+      required:
+        - transactionId
+      properties:
+        transactionId:
+          type: string
+          example: "TXN123456789"
+
+    CheckIn:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        passengerId:
+          type: string
+          format: uuid
+        passengerName:
+          type: string
+        passengerEmail:
+          type: string
+        flightId:
+          type: string
+          format: uuid
+        seatId:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          type: string
+          enum: [IN_PROGRESS, WAITING_FOR_PAYMENT, COMPLETED]
+        checkedInAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        flight:
+          $ref: '#/components/schemas/Flight'
+        seat:
+          $ref: '#/components/schemas/Seat'
+        baggages:
+          type: array
+          items:
+            $ref: '#/components/schemas/Baggage'
+
+    Baggage:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        checkInId:
+          type: string
+          format: uuid
+        weight:
+          type: number
+          format: double
+        requiresPayment:
+          type: boolean
+        paymentAmount:
+          type: number
+          format: double
+        payment:
+          $ref: '#/components/schemas/Payment'
+
+    Payment:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        baggageId:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          format: double
+        status:
+          type: string
+          enum: [PENDING, COMPLETED, FAILED]
+        transactionId:
+          type: string
+          nullable: true
+        paidAt:
+          type: string
+          format: date-time
+          nullable: true
